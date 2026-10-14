@@ -240,6 +240,10 @@ impl App {
             return self.go_back(steps);
         }
 
+        if line.eq_ignore_ascii_case("start") {
+            return self.start_new_game();
+        }
+
         if line.eq_ignore_ascii_case("console show") {
             self.engine_tile_visible = true;
             self.status = "Console shown".into();
@@ -317,7 +321,7 @@ impl App {
         }
 
         Err(anyhow!(
-            "Unknown command. Use FEN, UCI move, config name, fen/move/back/-/console/multipv/load/go/stop/quit (empty = best move)"
+            "Unknown command. Use FEN, UCI move, config name, fen/move/back/-/start/console/multipv/load/go/stop/quit (empty = best move)"
         ))
     }
 
@@ -334,7 +338,7 @@ impl App {
         let total = self.engines.len();
         if ready == total {
             self.status =
-                "Ready. Enter FEN, UCI move, config name, or: fen/move/back/-/multipv/load/go/stop/quit (empty = best move)"
+                "Ready. Enter FEN, UCI move, config name, or: fen/move/back/-/start/multipv/load/go/stop/quit (empty = best move)"
                     .into();
         } else {
             self.status = format!("Starting engines… ({ready}/{total} ready)");
@@ -402,6 +406,13 @@ impl App {
     fn apply_new_position(&mut self, position: Position, label: &str) -> Result<()> {
         append_position_history(&mut self.position_history, position.clone());
         self.set_position_on_engines(position, label)
+    }
+
+    /// Reset to the starting position and clear position history for a new game.
+    fn start_new_game(&mut self) -> Result<()> {
+        let position = Position::default();
+        self.position_history = vec![position.clone()];
+        self.set_position_on_engines(position, " (start)")
     }
 
     fn go_back(&mut self, steps: usize) -> Result<()> {
@@ -492,6 +503,7 @@ fn is_explicit_command(line: &str) -> bool {
         || lower.starts_with("fen ")
         || lower == "back"
         || lower.starts_with("back ")
+        || lower == "start"
         || lower == "console"
         || lower == "console show"
         || lower == "console hide"
@@ -721,6 +733,7 @@ mod tests {
             "fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
         );
         assert_eq!(expand_input_shorthand("-"), "back");
+        assert_eq!(expand_input_shorthand("start"), "start");
         assert_eq!(expand_input_shorthand("go depth 10"), "go depth 10");
         assert_eq!(expand_input_shorthand("move d2d4"), "move d2d4");
         assert_eq!(expand_input_shorthand("back 2"), "back 2");
@@ -1103,6 +1116,30 @@ mod tests {
         app.input = "multipv off".into();
         app.submit_input().unwrap();
         assert_eq!(app.multipv, 1);
+    }
+
+    #[test]
+    fn start_command_resets_to_starting_position() {
+        let mut app = test_app();
+        let start = Position::default();
+        app.position = start.clone();
+        app.position_history = vec![start];
+        let after_e4 = app.position.apply_uci_move("e2e4").unwrap();
+        append_position_history(&mut app.position_history, after_e4.clone());
+        app.position = after_e4;
+        assert_eq!(app.position_history.len(), 2);
+
+        app.input = "start".into();
+        app.submit_input().unwrap();
+
+        assert!(
+            app.position
+                .fen
+                .starts_with("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")
+        );
+        assert_eq!(app.position_history.len(), 1);
+        assert_eq!(app.position_history[0].fen, app.position.fen);
+        assert!(app.status.contains("(start)"));
     }
 
     #[test]
