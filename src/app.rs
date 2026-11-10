@@ -646,6 +646,21 @@ fn parse_info_line(
 
     let commit_to_pv = line_pv.is_some() || local.contains_key("score");
     if commit_to_pv {
+        if multipv_index == 1
+            && let Some(pv) = &line_pv
+            && let Some(first_move) = pv.split_whitespace().next()
+        {
+            info.insert("bestmove".into(), first_move.into());
+            if pv_first_move.as_deref() != Some(first_move) {
+                *pv_first_move = Some(first_move.into());
+                if let Some(time) = &line_time {
+                    info.insert("bestmovetime".into(), time.clone());
+                }
+                // Stale higher MultiPV slots can duplicate the new PV1 head.
+                pvs.retain(|&k, _| k <= 1);
+            }
+        }
+
         let entry = pvs.entry(multipv_index).or_default();
         for (key, value) in local {
             if key != "multipv" {
@@ -654,15 +669,6 @@ fn parse_info_line(
         }
         if let Some(pv) = line_pv {
             if let Some(first_move) = pv.split_whitespace().next() {
-                if multipv_index == 1 {
-                    info.insert("bestmove".into(), first_move.into());
-                    if pv_first_move.as_deref() != Some(first_move) {
-                        *pv_first_move = Some(first_move.into());
-                        if let Some(time) = line_time {
-                            info.insert("bestmovetime".into(), time);
-                        }
-                    }
-                }
                 entry.insert("bestmove".into(), first_move.into());
             }
             if !skip_pv_update {
@@ -1042,6 +1048,50 @@ mod tests {
             &mut pv_first_move,
         );
         assert_eq!(info.get("bestmovetime"), Some(&"300".into()));
+    }
+
+    #[test]
+    fn higher_multipv_slots_cleared_when_pv1_head_changes() {
+        let mut info = BTreeMap::new();
+        let mut pvs = BTreeMap::new();
+        let mut pv_first_move = None;
+
+        parse_info_line(
+            "info depth 10 multipv 1 score cp 30 time 100 pv e2e4 e7e5",
+            &mut info,
+            &mut pvs,
+            &mut pv_first_move,
+        );
+        parse_info_line(
+            "info depth 10 multipv 2 score cp 20 time 100 pv d2d4 d7d5",
+            &mut info,
+            &mut pvs,
+            &mut pv_first_move,
+        );
+        parse_info_line(
+            "info depth 10 multipv 3 score cp 10 time 100 pv c2c4 c7c5",
+            &mut info,
+            &mut pvs,
+            &mut pv_first_move,
+        );
+        assert_eq!(pvs.len(), 3);
+
+        parse_info_line(
+            "info depth 11 multipv 1 score cp 25 time 200 pv d2d4 d7d5",
+            &mut info,
+            &mut pvs,
+            &mut pv_first_move,
+        );
+
+        assert_eq!(pvs.len(), 1);
+        assert!(!pvs.contains_key(&2));
+        assert!(!pvs.contains_key(&3));
+        assert_eq!(
+            pvs.get(&1).and_then(|p| p.get("pv")),
+            Some(&"d2d4 d7d5".into())
+        );
+        assert_eq!(info.get("bestmove"), Some(&"d2d4".into()));
+        assert_eq!(info.get("bestmovetime"), Some(&"200".into()));
     }
 
     #[test]
