@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
 
-use crate::fen::Position;
+use crate::fen::{Position, looks_like_san_move, looks_like_uci_move};
 use crate::uci::UciEngine;
 
 const MAX_ENGINE_LINES: usize = 5_000;
@@ -210,20 +210,22 @@ impl App {
                 .and_then(|e| e.info.get("bestmove"))
                 .ok_or_else(|| {
                     anyhow!(
-                        "no bestmove available; specify a move (e.g. move e2e4) or wait for engine output"
+                        "no bestmove available; specify a move (e.g. move Nf3 or e2e4) or wait for engine output"
                     )
                 })?;
-            let position = self.position.apply_uci_move(uci_move)?;
-            return self.apply_new_position(position, &format!(" (move {uci_move})"));
+            let (position, fan) = self.position.apply_uci_move_with_fan(uci_move)?;
+            return self.apply_new_position(position, &format!(" (move {fan})"));
         }
 
         if line.len() > 5 && line[..5].eq_ignore_ascii_case("move ") {
-            let uci_move = line[5..].trim();
-            if uci_move.is_empty() {
-                return Err(anyhow!("move requires a UCI move (e.g. move e2e4)"));
+            let move_str = line[5..].trim();
+            if move_str.is_empty() {
+                return Err(anyhow!(
+                    "move requires SAN or UCI (e.g. move Nf3 or move e2e4)"
+                ));
             }
-            let position = self.position.apply_uci_move(uci_move)?;
-            return self.apply_new_position(position, &format!(" (move {uci_move})"));
+            let (position, fan) = self.position.apply_player_move(move_str)?;
+            return self.apply_new_position(position, &format!(" (move {fan})"));
         }
 
         if line.eq_ignore_ascii_case("back") || line.to_ascii_lowercase().starts_with("back ") {
@@ -321,7 +323,7 @@ impl App {
         }
 
         Err(anyhow!(
-            "Unknown command. Use FEN, UCI move, config name, fen/move/back/-/start/console/multipv/load/go/stop/quit (empty = best move)"
+            "Unknown command. Use FEN, SAN/UCI move, config name, fen/move/back/-/start/console/multipv/load/go/stop/quit (empty = best move)"
         ))
     }
 
@@ -338,7 +340,7 @@ impl App {
         let total = self.engines.len();
         if ready == total {
             self.status =
-                "Ready. Enter FEN, UCI move, config name, or: fen/move/back/-/start/multipv/load/go/stop/quit (empty = best move)"
+                "Ready. Enter FEN, SAN/UCI move, config name, or: fen/move/back/-/start/multipv/load/go/stop/quit (empty = best move)"
                     .into();
         } else {
             self.status = format!("Starting engines… ({ready}/{total} ready)");
@@ -467,7 +469,7 @@ fn rewind_position_history(history: &mut Vec<Position>, steps: usize) -> Result<
     Ok((position, steps))
 }
 
-/// Expand shorthand input: empty → `move`, UCI-like → `move …`, FEN-like → `fen …`, existing config → `load …`.
+/// Expand shorthand input: empty → `move`, UCI/SAN → `move …`, FEN-like → `fen …`, existing config → `load …`.
 fn expand_input_shorthand(line: &str) -> String {
     if line.is_empty() {
         return "move".into();
@@ -478,7 +480,7 @@ fn expand_input_shorthand(line: &str) -> String {
     if is_explicit_command(line) {
         return line.into();
     }
-    if looks_like_uci_move(line) {
+    if looks_like_uci_move(line) || looks_like_san_move(line) {
         return format!("move {line}");
     }
     if looks_like_fen(line) {
@@ -526,21 +528,6 @@ pub fn resolve_load_path(filename: &str) -> PathBuf {
         Some(ext) if ext.is_empty() => path.with_extension("toml"),
         Some(_) => path,
     }
-}
-
-/// UCI coordinate move: `e2e4`, `e7e8q`, etc.
-fn looks_like_uci_move(line: &str) -> bool {
-    let bytes = line.to_ascii_lowercase().into_bytes();
-    if bytes.len() < 4 || bytes.len() > 5 {
-        return false;
-    }
-    let file = |b: u8| (b'a'..=b'h').contains(&b);
-    let rank = |b: u8| (b'1'..=b'8').contains(&b);
-    file(bytes[0])
-        && rank(bytes[1])
-        && file(bytes[2])
-        && rank(bytes[3])
-        && (bytes.len() == 4 || (bytes.len() == 5 && matches!(bytes[4], b'q' | b'r' | b'b' | b'n')))
 }
 
 /// At least one FEN field (board placement contains `/`).
@@ -734,6 +721,9 @@ mod tests {
         assert_eq!(expand_input_shorthand(""), "move");
         assert_eq!(expand_input_shorthand("e2e4"), "move e2e4");
         assert_eq!(expand_input_shorthand("e7e8q"), "move e7e8q");
+        assert_eq!(expand_input_shorthand("Nf3"), "move Nf3");
+        assert_eq!(expand_input_shorthand("O-O"), "move O-O");
+        assert_eq!(expand_input_shorthand("e4"), "move e4");
         assert_eq!(
             expand_input_shorthand("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"),
             "fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
@@ -1099,11 +1089,11 @@ mod tests {
         let mut history = vec![Position::default()];
         assert_eq!(history.len(), 1);
 
-        let after_e4 = history[0].apply_uci_move("e2e4").unwrap();
+        let after_e4 = history[0].apply_player_move("e2e4").unwrap().0;
         append_position_history(&mut history, after_e4);
         assert_eq!(history.len(), 2);
 
-        let after_e5 = history.last().unwrap().apply_uci_move("e7e5").unwrap();
+        let after_e5 = history.last().unwrap().apply_player_move("e7e5").unwrap().0;
         append_position_history(&mut history, after_e5);
         assert_eq!(history.len(), 3);
         assert!(history.last().unwrap().fen.contains("4P3/8"));
@@ -1120,7 +1110,7 @@ mod tests {
                 .starts_with("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR")
         );
 
-        let after_d4 = pos.apply_uci_move("d2d4").unwrap();
+        let after_d4 = pos.apply_player_move("d2d4").unwrap().0;
         append_position_history(&mut history, after_d4.clone());
         assert_eq!(history.len(), 2);
         assert_eq!(history.last().unwrap().fen, after_d4.fen);
@@ -1129,7 +1119,7 @@ mod tests {
     #[test]
     fn rewind_position_history_caps_steps() {
         let mut history = vec![Position::default()];
-        let after_e4 = history[0].apply_uci_move("e2e4").unwrap();
+        let after_e4 = history[0].apply_player_move("e2e4").unwrap().0;
         append_position_history(&mut history, after_e4);
         let (_, steps) = rewind_position_history(&mut history, 99).unwrap();
         assert_eq!(steps, 1);
@@ -1174,7 +1164,7 @@ mod tests {
         let start = Position::default();
         app.position = start.clone();
         app.position_history = vec![start];
-        let after_e4 = app.position.apply_uci_move("e2e4").unwrap();
+        let after_e4 = app.position.apply_player_move("e2e4").unwrap().0;
         append_position_history(&mut app.position_history, after_e4.clone());
         app.position = after_e4;
         assert_eq!(app.position_history.len(), 2);

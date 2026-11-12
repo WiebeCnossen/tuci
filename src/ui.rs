@@ -196,11 +196,14 @@ fn engine_property_lines(
 
     for key in GLOBAL_ORDER {
         if let Some(value) = remaining.remove(key) {
-            lines.push(format!(
-                "{}: {}",
-                human_global_key(key),
+            let display = if *key == "bestmove" {
+                position
+                    .uci_to_fan(value)
+                    .unwrap_or_else(|_| value.to_string())
+            } else {
                 format_property_value(key, value)
-            ));
+            };
+            lines.push(format!("{}: {}", human_global_key(key), display));
         }
     }
     for (key, value) in remaining {
@@ -211,59 +214,29 @@ fn engine_property_lines(
         ));
     }
 
-    let black_to_move = position.black_to_move();
-    let fullmove = position.fullmove_number();
     for (index, pv) in &engine.pvs {
         if !lines.is_empty() {
             lines.push(String::new());
         }
-        lines.extend(format_pv_block(*index, pv, black_to_move, fullmove));
+        lines.extend(format_pv_block(*index, pv, position));
     }
 
     lines
 }
 
-/// Number a UCI PV like `1.e2e4 e7e5 2.g1f3` or `1...e7e5 2.g1f3`.
-fn format_pv_with_move_numbers(pv: &str, black_to_move: bool, mut fullmove: u32) -> String {
-    let moves: Vec<&str> = pv.split_whitespace().collect();
-    if moves.is_empty() {
-        return String::new();
-    }
-
-    let mut out = String::new();
-    let mut black = black_to_move;
-    for (i, mv) in moves.iter().enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        if !black {
-            out.push_str(&format!("{fullmove}."));
-        } else if i == 0 {
-            out.push_str(&format!("{fullmove}..."));
-        }
-        out.push_str(mv);
-        if black {
-            fullmove = fullmove.saturating_add(1);
-        }
-        black = !black;
-    }
-    out
-}
-
 fn format_pv_block(
     index: u32,
     pv: &BTreeMap<String, String>,
-    black_to_move: bool,
-    fullmove: u32,
+    position: &crate::fen::Position,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     let move_text = pv
         .get("bestmove")
-        .map(|m| format_pv_with_move_numbers(m, black_to_move, fullmove))
+        .map(|m| position.format_pv_fan(m))
         .or_else(|| {
             pv.get("pv").map(|p| {
                 let first = p.split_whitespace().next().unwrap_or("");
-                format_pv_with_move_numbers(first, black_to_move, fullmove)
+                position.format_pv_fan(first)
             })
         })
         .filter(|s| !s.is_empty())
@@ -291,10 +264,7 @@ fn format_pv_block(
     lines.push(header);
 
     if let Some(variation) = pv.get("pv") {
-        lines.push(format!(
-            "  {}",
-            format_pv_with_move_numbers(variation, black_to_move, fullmove)
-        ));
+        lines.push(format!("  {}", position.format_pv_fan(variation)));
     }
 
     for (key, value) in pv {
@@ -565,7 +535,7 @@ mod tests {
         assert_eq!(format_property_value("time", "1500"), "1.50 s");
         assert_eq!(format_property_value("nodes", "1000"), "1k");
         assert_eq!(format_property_value("hashfull", "134"), "13.4%");
-        assert_eq!(format_property_value("bestmove", "e2e4"), "e2e4");
+        assert_eq!(format_property_value("nodes", "42"), "42");
     }
 
     #[test]
@@ -581,19 +551,21 @@ mod tests {
     }
 
     #[test]
-    fn format_pv_with_move_numbers_white_to_move() {
+    fn format_pv_fan_white_to_move() {
+        let start = crate::fen::Position::default();
         assert_eq!(
-            format_pv_with_move_numbers("e2e4 e7e5 g1f3 b8c6", false, 1),
-            "1.e2e4 e7e5 2.g1f3 b8c6"
+            start.format_pv_fan("e2e4 e7e5 g1f3 b8c6"),
+            "1.e4 e5 2.♘f3 ♞c6"
         );
     }
 
     #[test]
-    fn format_pv_with_move_numbers_black_to_move() {
-        assert_eq!(
-            format_pv_with_move_numbers("e7e5 g1f3 b8c6", true, 1),
-            "1...e7e5 2.g1f3 b8c6"
-        );
+    fn format_pv_fan_black_to_move() {
+        let after_e4 = crate::fen::Position::default()
+            .apply_uci_move_with_fan("e2e4")
+            .unwrap()
+            .0;
+        assert_eq!(after_e4.format_pv_fan("e7e5 g1f3 b8c6"), "1...e5 2.♘f3 ♞c6");
     }
 
     #[test]
@@ -608,24 +580,24 @@ mod tests {
         );
         // Use start position so move numbers are stable (App::new may restore a session FEN).
         let lines = engine_property_lines(&app.engines[0], &crate::fen::Position::default());
-        assert!(lines.iter().any(|l| l.starts_with("best move: e2e4")));
+        assert!(lines.iter().any(|l| l.starts_with("best move: e4")));
         assert!(lines.iter().any(|l| l.starts_with("nodes: 1k")));
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains("PV 1: 1.e2e4  +0.25  depth 12/20"))
+                .any(|l| l.contains("PV 1: 1.e4  +0.25  depth 12/20"))
         );
         assert!(
             lines
                 .iter()
                 .any(|l| l.contains("W 10.0%  D 20.0%  L 70.0%"))
         );
-        assert!(lines.iter().any(|l| l.contains("1.e2e4 e7e5")));
+        assert!(lines.iter().any(|l| l.contains("1.e4 e5")));
         assert!(
             lines
                 .iter()
-                .any(|l| l.contains("PV 2: 1.d2d4  +0.10  depth 12/18"))
+                .any(|l| l.contains("PV 2: 1.d4  +0.10  depth 12/18"))
         );
-        assert!(lines.iter().any(|l| l.contains("1.d2d4 d7d5")));
+        assert!(lines.iter().any(|l| l.contains("1.d4 d5")));
     }
 }
