@@ -469,13 +469,16 @@ fn rewind_position_history(history: &mut Vec<Position>, steps: usize) -> Result<
     Ok((position, steps))
 }
 
-/// Expand shorthand input: empty → `move`, UCI/SAN → `move …`, FEN-like → `fen …`, existing config → `load …`.
+/// Expand shorthand input: empty → `move`, `-` → `back`, single digit → `multipv <d>`, UCI/SAN → `move …`, FEN-like → `fen …`, existing config → `load …`.
 fn expand_input_shorthand(line: &str) -> String {
     if line.is_empty() {
         return "move".into();
     }
     if line == "-" {
         return "back".into();
+    }
+    if line.len() == 1 && line.as_bytes()[0].is_ascii_digit() {
+        return format!("multipv {line}");
     }
     if is_explicit_command(line) {
         return line.into();
@@ -729,6 +732,10 @@ mod tests {
             "fen rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
         );
         assert_eq!(expand_input_shorthand("-"), "back");
+        assert_eq!(expand_input_shorthand("3"), "multipv 3");
+        assert_eq!(expand_input_shorthand("1"), "multipv 1");
+        assert_eq!(expand_input_shorthand("0"), "multipv 0");
+        assert_eq!(expand_input_shorthand("12"), "12");
         assert_eq!(expand_input_shorthand("start"), "start");
         assert_eq!(expand_input_shorthand("go depth 10"), "go depth 10");
         assert_eq!(expand_input_shorthand("move d2d4"), "move d2d4");
@@ -1156,6 +1163,13 @@ mod tests {
         app.input = "multipv off".into();
         app.submit_input().unwrap();
         assert_eq!(app.multipv, 1);
+
+        app.input = "4".into();
+        app.submit_input().unwrap();
+        assert_eq!(app.multipv, 4);
+
+        app.input = "0".into();
+        assert!(app.submit_input().is_err());
     }
 
     #[test]
